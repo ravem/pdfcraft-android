@@ -11,7 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 
 class PdfcraftApplication : Application() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The engine, loaded once per process on a background thread and shared by the activities. */
     val engine: Deferred<Result<Engine>> by lazy { scope.async { runCatching { Engine.open() } } }

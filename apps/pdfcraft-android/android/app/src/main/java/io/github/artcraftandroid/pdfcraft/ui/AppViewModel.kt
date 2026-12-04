@@ -284,12 +284,48 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 readOnlyPrompt = doc
                 return@launch
             }
+            // saved before the window leaves the page, so the last frame the viewer draws is
+            // the document itself, not a blank one
+            saveAndClose(eng, doc, close = false)
+            // another app opened it: the activity goes back there, and the viewer keeps its last
+            // frame until it closes, so Home never flashes up in between (#47); the document
+            // itself is closed once the window is gone (onCleared)
+            if (doc.fromOtherApp) {
+                leave.trySend(Unit)
+                return@launch
+            }
             document = null
-            saveAndClose(eng, doc)
             readingMode = false
             refreshRecents()
-            if (doc.fromOtherApp) leave.trySend(Unit)
+            closeQuietly(eng, doc)
         }
+    }
+
+    /**
+     * The window is gone: close the document it was showing, so the viewer's last frame is not
+     * blanked while the window closes. The app's own scope does it, as this view model's is
+     * cancelled by now.
+     */
+    override fun onCleared() {
+        val doc = document
+        val eng = engine
+        document = null
+        if (doc != null && eng != null) application.scope.launch { closeQuietly(eng, doc) }
+        super.onCleared()
+    }
+
+    /**
+     * [doc] is closed: Home shows again, or, when another app opened it, that app, with the viewer
+     * keeping its last frame until the window closes so Home never flashes up in between.
+     */
+    private suspend fun leaveViewing(eng: Engine, doc: OpenDocument) {
+        if (doc.fromOtherApp) {
+            leave.trySend(Unit)
+            return
+        }
+        document = null
+        refreshRecents()
+        closeQuietly(eng, doc)
     }
 
     /** The read-only prompt's answer: keep the changes in a copy, or drop them. */
@@ -300,25 +336,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         when (saveCopy) {
             null -> return
             true -> saveCopyAs(doc, then = {
-                document = null
-                viewModelScope.launch {
-                    closeQuietly(eng, doc)
-                    refreshRecents()
-                    if (doc.fromOtherApp) leave.trySend(Unit)
-                }
+                viewModelScope.launch { leaveViewing(eng, doc) }
             })
-            false -> {
-                document = null
-                viewModelScope.launch {
-                    closeQuietly(eng, doc)
-                    refreshRecents()
-                    if (doc.fromOtherApp) leave.trySend(Unit)
-                }
-            }
+            false -> viewModelScope.launch { leaveViewing(eng, doc) }
         }
     }
 
-    private suspend fun saveAndClose(eng: Engine, doc: OpenDocument) {
+    private suspend fun saveAndClose(eng: Engine, doc: OpenDocument, close: Boolean = true) {
         val reading = readingMode
         val pending = pendingPage
         // the spot at the screen's top-left and the zoom, to reopen there (as the reference does)
@@ -339,7 +363,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         withContext(Dispatchers.IO) {
             doc.source?.let { src -> files.size(src)?.let { size -> recents.update(src.toString()) { it.copy(size = size) } } }
         }
-        closeQuietly(eng, doc)
+        if (close) closeQuietly(eng, doc)
     }
 
     private suspend fun closeQuietly(eng: Engine, doc: OpenDocument) {
